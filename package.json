@@ -1,0 +1,23 @@
+{
+  "name": "lexuemcp",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "本机新乐学教师端 MCP 工具箱",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "playwright-core": "1.62.1",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.2.0"
+  }
+}
