@@ -2,6 +2,8 @@
 
 `lexueMCP` 把北理工新乐学教师端的信息和操作提供为本地 MCP 工具。它使用专用 Google Chrome 配置，由教师在学校页面登录。当前为面向 macOS 上 Codex 的公开开发版，能力和真实验收进度见 [能力目录](CAPABILITIES.md)。
 
+项目需求见 [用户需求](docs/REQUIREMENTS.md)。
+
 ## 在本机接入 Codex
 
 需要 macOS、Node.js 22 或更高版本、Google Chrome、Codex 桌面端和可登录的新乐学教师账号。
