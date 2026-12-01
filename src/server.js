@@ -106,16 +106,21 @@ export function buildServer({ session = new ChromeSession() } = {}) {
         openWorldHint: true,
       },
     }, async args => {
-      let dispatched = false
-      const markWrite = () => { dispatched = true }
+      let writeStage
+      const markWrite = (stage = 'operation') => { writeStage = stage }
       try {
         return response(await session.run(page => run(page, args, markWrite)))
       } catch (error) {
         const result = errorResult(error)
-        if (dispatched && !(error instanceof LexueError && error.code === 'FILE_EXISTS')) {
+        if (writeStage && !(error instanceof LexueError && error.code === 'FILE_EXISTS')) {
+          const message = {
+            attachment_upload: '操作停在附件阶段，文件可能已写入个人资源库。先核对资源库和目标条目，再决定是否重试。',
+            activity_save: '已尝试保存课程条目。先按课程编号和标题核对条目及附件，再决定是否重试。',
+          }[writeStage] ?? '已发出写入操作，但结果未完全核验。先读取新乐学中的当前状态，再决定是否重试。'
           return response({
             code: 'WRITE_OUTCOME_UNKNOWN',
-            message: '已发出写入操作，但结果未完全核验。先读取新乐学中的当前状态，再决定是否重试。',
+            stage: writeStage,
+            message,
             cause: result,
           }, true)
         }

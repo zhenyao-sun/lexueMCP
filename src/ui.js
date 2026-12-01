@@ -155,26 +155,58 @@ export async function checkedFiles(paths) {
   return names
 }
 
+function fileNameMetadata(scope, name) {
+  // The resource picker splits the visible stem and extension. The tooltip keeps the full name.
+  const quoted = name.replace(/["\\\u0000-\u001f\u007f]/g, char => '\\' + char.codePointAt(0).toString(16) + ' ')
+  return scope.locator([
+    '.file-name[original-title="' + quoted + '"]',
+    '.file-name[tipsy-literal="' + quoted + '"]',
+    '.file-name [original-title="' + quoted + '"]',
+  ].join(', ')).filter({ visible: true })
+}
+
+export function displayedFile(scope, name) {
+  return fileNameMetadata(scope, name).or(scope.getByText(name, { exact: true }).filter({ visible: true }))
+}
+
 export async function uploadFiles(page, paths, markWrite) {
   const names = await checkedFiles(paths)
   await requireSite(page)
   await (await action(page, '添加文件')).click()
   const local = command(page, 'link', '本地上传')
   await local.waitFor({ state: 'visible' })
+  const picker = await one(page.locator('dialog, [role="dialog"], .file-select.popup-area')
+    .filter({ has: local, visible: true }), '选择附件')
   await local.click()
-  const upload = command(page, 'link', '上传').or(command(page, 'button', '上传'))
+  const upload = command(picker, 'link', '上传').or(command(picker, 'button', '上传'))
   await upload.first().waitFor({ state: 'visible' })
-  const uploadButton = await action(page, '上传')
-  const selection = page.waitForEvent('filechooser', { timeout: 10000 })
-  const [chooser] = await Promise.all([selection, uploadButton.click()])
+  const uploadButton = await one(upload, '上传')
+  const uploadFile = picker.getByText(labelPattern('上传文件')).filter({ visible: true })
+  const selection = page.waitForEvent('filechooser', { timeout: 15000 })
+  const [chooser] = await Promise.all([selection, (async () => {
+    await uploadButton.click()
+    const menuOpened = await Promise.race([
+      selection.then(() => false),
+      uploadFile.first().waitFor({ state: 'visible', timeout: 15000 }).then(() => true),
+    ])
+    if (menuOpened) await (await one(uploadFile, '上传文件')).click()
+  })()])
   await requireSite(page)
-  markWrite()
+  markWrite('attachment_upload')
   await chooser.setFiles(paths)
-  const confirm = await action(page, '确认')
-  for (const name of names) await page.getByText(name, { exact: true }).filter({ visible: true }).last().waitFor({ timeout: 30000 })
+  const nativePicker = await picker.evaluate(el => el.matches('.file-select.popup-area'))
+  const selected = picker.locator('label.file-list-item:has(input:checked:enabled)').filter({ visible: true })
+  await Promise.all(names.map(name => {
+    const receipt = nativePicker ? fileNameMetadata(selected, name) : displayedFile(picker, name)
+    return receipt.first().waitFor({ timeout: 30000 })
+  }))
+  if (nativePicker && await selected.count() !== names.length) {
+    throw new LexueError('AMBIGUOUS_FILE', '附件选择器中的已选文件与本次上传不一致。')
+  }
+  const confirm = await action(picker, '确认')
   await confirm.click({ timeout: 30000 })
-  await local.waitFor({ state: 'hidden' })
-  for (const name of names) await page.getByText(name, { exact: true }).filter({ visible: true }).last().waitFor({ timeout: 10000 })
+  await picker.waitFor({ state: 'hidden' })
+  await Promise.all(names.map(name => displayedFile(page, name).first().waitFor({ timeout: 10000 })))
   return names
 }
 

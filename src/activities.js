@@ -4,7 +4,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import { LEXUE_ORIGIN, requireSite, visit } from './browser.js'
 import { LexueError } from './errors.js'
 import {
-  action, checkedFiles, command, curriculumText, fillEditor, labelPattern, normalize, one, openCourse,
+  action, checkedFiles, command, curriculumText, displayedFile, fillEditor, labelPattern, normalize, one, openCourse,
   setDate, setText, uploadFiles, verifyItemPath,
 } from './ui.js'
 
@@ -13,66 +13,81 @@ const modules = {
   courseware: { toolbar: ['新增'], empty: /未找到符合条件的课件|暂无(?:任何)?课件/, path: 'courseware' },
   announcements: { toolbar: ['我要发公告', '新增公告', '发布公告'], empty: /暂无(?:任何)?公告|没有(?:任何)?公告/, path: 'bulletin' },
 }
+const coursewareRow = '.learning-activity.list-item'
+const coursewareHeading = '.activity-title a.title'
+const coursewareTitle = coursewareRow + ' ' + coursewareHeading
 
 function visibleActions(page, titles) {
   return titles.map(title => command(page, 'button', title).or(command(page, 'link', title)))
     .reduce((all, next) => all.or(next))
 }
 
+function moduleOptions(section, courseId) {
+  const { path, empty } = modules[section]
+  return { root: `/course/${courseId}/${path}`, section, empty: empty.source, coursewareRow, coursewareTitle }
+}
+
+function readModule({ root, section, empty, coursewareRow, coursewareTitle, readinessOnly }) {
+  const clean = value => value.replace(/[\uE000-\uF8FF]/g, '').replace(/\s+/g, ' ').trim()
+  const visible = element => element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden'
+  const region = document.querySelector('main, [role="main"]') || document.body
+  const items = []
+  const seen = new Set()
+
+  function addItem(element, name, url = null) {
+    if (!name || seen.has(url || element)) return
+    seen.add(url || element)
+    const recordText = element.innerText?.trim() || name
+    const statusLabel = element.querySelector('.item-status')
+    const status = statusLabel && visible(statusLabel) ? clean(statusLabel.innerText) : null
+    const reportedStatus = status || (element.matches(coursewareRow) ? null
+      : recordText.match(/未发布|已发布|定时发布|已关闭|已结束/)?.[0] || null)
+    const fieldNumber = label => {
+      const result = recordText.match(new RegExp(`(?:${label})\\s*[：:]?\\s*(\\d+)`))
+        || recordText.match(new RegExp(`(\\d+)\\s*(?:${label})`))
+      return result ? Number(result[1]) : null
+    }
+    items.push({ title: name, url, status: reportedStatus, text: recordText,
+      ...(section === 'assignments' ? {
+        submitted: fieldNumber('已提交|已交'),
+        missing: fieldNumber('未提交|未交'),
+        pendingReview: fieldNumber('待批改|未批改'),
+      } : {}),
+    })
+  }
+
+  const links = section === 'courseware' ? 'a[href], ' + coursewareTitle : 'a[href]'
+  for (const link of region.querySelectorAll(links)) {
+    if (!visible(link)) continue
+    const row = section === 'courseware' && link.matches(coursewareTitle) ? link.closest(coursewareRow) : null
+    const url = URL.canParse(link.href) ? new URL(link.href) : null
+    const detailLink = url?.origin === location.origin && (
+      url.pathname.startsWith(root + '/') || (url.pathname === root && /\d/.test(url.search + url.hash))
+    )
+    if (!row && !detailLink) continue
+    const title = clean(link.innerText || link.getAttribute('aria-label') || '')
+    if (!title || (!row && /^(新增|编辑|删除|发布|查看|批改|下载)(?:作业|课件|公告)?$/.test(title))) continue
+    const card = row || link.closest('tr, li, article, [role="row"], [data-activity-id]') || link.parentElement
+    addItem(card, title, detailLink ? url.href : null)
+  }
+  if (section === 'announcements' && !items.length) {
+    for (const card of region.querySelectorAll('article, [data-bulletin-id], [data-announcement-id]')) {
+      if (!visible(card)) continue
+      const title = card.querySelector('h2, h3, h4, [role="heading"]')
+      if (title) addItem(card, clean(title.innerText))
+    }
+  }
+
+  const fullText = region.innerText || ''
+  const menu = /(?:^|\n)\s*学习分析\s*\n/.exec(fullText)
+  const fromMenu = menu ? fullText.slice(menu.index + menu[0].length) : fullText
+  const contentText = fromMenu.split(/Copyright\s*©/)[0].trim()
+  const state = items.length ? 'items' : new RegExp(empty).test(contentText) ? 'empty' : 'unclassified'
+  return readinessOnly ? state !== 'unclassified' : { state, items, contentText }
+}
+
 async function moduleView(page, section, courseId) {
-  const module = modules[section]
-  const info = await page.evaluate(({ root, section }) => {
-    const clean = value => value.replace(/[\uE000-\uF8FF]/g, '').replace(/\s+/g, ' ').trim()
-    const visible = element => element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden'
-    const region = document.querySelector('main, [role="main"]') || document.body
-    const fullText = region.innerText || ''
-    const menu = /(?:^|\n)\s*学习分析\s*\n/.exec(fullText)
-    const fromMenu = menu ? fullText.slice(menu.index + menu[0].length) : fullText
-    const contentText = fromMenu.split(/Copyright\s*©/)[0].trim()
-    const items = []
-    const seen = new Set()
-
-    function addItem(element, name, url = null) {
-      if (!name || seen.has(url || name)) return
-      seen.add(url || name)
-      const recordText = element.innerText?.trim() || name
-      const status = recordText.match(/未发布|已发布|定时发布|已关闭|已结束/)?.[0] || null
-      const fieldNumber = label => {
-        const result = recordText.match(new RegExp(`(?:${label})\\s*[：:]?\\s*(\\d+)`))
-          || recordText.match(new RegExp(`(\\d+)\\s*(?:${label})`))
-        return result ? Number(result[1]) : null
-      }
-      items.push({ title: name, url, status, text: recordText,
-        ...(section === 'assignments' ? {
-          submitted: fieldNumber('已提交|已交'),
-          missing: fieldNumber('未提交|未交'),
-          pendingReview: fieldNumber('待批改|未批改'),
-        } : {}),
-      })
-    }
-
-    for (const link of region.querySelectorAll('a[href]')) {
-      if (!visible(link)) continue
-      const url = new URL(link.href)
-      if (url.origin !== location.origin) continue
-      if (url.pathname !== root && !url.pathname.startsWith(`${root}/`)) continue
-      if (url.pathname === root && !/\d/.test(`${url.search}${url.hash}`)) continue
-      const title = clean(link.innerText || link.getAttribute('aria-label') || '')
-      if (!title || /^(新增|编辑|删除|发布|查看|批改|下载)(?:作业|课件|公告)?$/.test(title)) continue
-      const card = link.closest('tr, li, article, [role="row"], [data-activity-id]') || link.parentElement
-      addItem(card, title, url.href)
-    }
-    if (section === 'announcements' && !items.length) {
-      for (const card of region.querySelectorAll('article, [data-bulletin-id], [data-announcement-id]')) {
-        if (!visible(card)) continue
-        const title = card.querySelector('h2, h3, h4, [role="heading"]')
-        if (title) addItem(card, clean(title.innerText))
-      }
-    }
-    return { items, contentText }
-  }, { root: `/course/${courseId}/${module.path}`, section })
-  const empty = module.empty.test(info.contentText)
-  return { section, courseId, state: empty ? 'empty' : info.items.length ? 'items' : 'unclassified', ...info }
+  return { section, courseId, ...await page.evaluate(readModule, moduleOptions(section, courseId)) }
 }
 
 async function openModule(page, courseId, section) {
@@ -89,26 +104,20 @@ async function openModule(page, courseId, section) {
       // Some deployments render announcements directly inside the course area without an empty label.
     })
   }
+  const ready = await page.waitForFunction(readModule, { ...moduleOptions(section, courseId), readinessOnly: true },
+    { timeout: 10000, polling: 100 }).catch(error => {
+    if (error.name !== 'TimeoutError') throw error
+  })
+  await ready?.dispose()
   await requireSite(page)
+  const copyPrompt = page.getByRole('dialog').or(page.locator('.ivu-modal-wrap'))
+    .filter({ hasText: '是否从已有的历史课程中快速导入章节和教学活动', visible: true })
+  const later = command(copyPrompt, 'button', '稍后再试')
+  if (await later.count()) await (await one(later, '稍后再试')).click()
 }
 
 export async function listActivity(page, { courseId, section }) {
   await openModule(page, courseId, section)
-  const module = modules[section]
-  await page.waitForFunction(({ root, empty }) => {
-    if (new RegExp(empty).test(document.body.innerText)) return true
-    return Array.from(document.querySelectorAll('a[href], article h2, article h3')).some(element => {
-      if (!element.getClientRects().length) return false
-      if (!element.href) return true
-      const url = new URL(element.href)
-      return url.origin === location.origin && (
-        url.pathname.startsWith(`${root}/`) || (url.pathname === root && /\d/.test(url.hash))
-      )
-    })
-  }, { root: `/course/${courseId}/${module.path}`, empty: module.empty.source }, { timeout: 10000 }).catch(error => {
-    if (error.name !== 'TimeoutError') throw error
-  })
-  await requireSite(page)
   return moduleView(page, section, courseId)
 }
 
@@ -125,22 +134,28 @@ export async function readCourseSection(page, { courseId, section }) {
 
 async function anchoredItem(page, section, courseId, title) {
   const data = await moduleView(page, section, courseId)
-  const matches = data.items.filter(item => item.title === title)
+  const matches = data.items.filter(item => item.title === normalize(title))
   if (matches.length > 1) throw new LexueError('AMBIGUOUS_ITEM', '有多个同名条目，不能确定目标。', { title })
   const item = matches[0]
+  const visibleTitle = page.getByText(title, { exact: true }).filter({ visible: true })
   if (item?.url) {
     const link = await one(page.locator('a[href]').and(page.getByRole('link', { name: labelPattern(title) }))
       .filter({ visible: true }), title)
     if (await link.evaluate(element => element.href) !== item.url) {
       throw new LexueError('ITEM_CHANGED', '页面中的条目链接已变化，请重新查询。', { title })
     }
-    return link
+    return { locator: link, item }
   }
-  return one(page.getByText(title, { exact: true }).filter({ visible: true }), title)
+  if (section === 'courseware' && item) {
+    const heading = page.locator(coursewareHeading).and(visibleTitle)
+    const row = await one(page.locator(coursewareRow).filter({ has: heading }), title)
+    return { locator: await one(row.locator(coursewareHeading).and(visibleTitle), title), item, row }
+  }
+  return { locator: await one(visibleTitle, title), item }
 }
 
 async function itemAction(page, { section, courseId, title }, label) {
-  const item = await anchoredItem(page, section, courseId, title)
+  const { locator: item } = await anchoredItem(page, section, courseId, title)
   const otherTitles = (await moduleView(page, section, courseId)).items.filter(record => record.title !== title).map(record => record.title)
   let parent = item.locator('..')
   for (let depth = 0; depth < 5; depth += 1, parent = parent.locator('..')) {
@@ -165,12 +180,44 @@ async function firstAction(page, labels) {
 
 export async function getActivity(page, { courseId, section, title }) {
   await openModule(page, courseId, section)
-  const item = await anchoredItem(page, section, courseId, title)
-  const href = await item.getAttribute('href')
+  const { locator, item, row } = await anchoredItem(page, section, courseId, title)
+  if (row) {
+    const toggle = row.locator('.expand-collapse-attachments[expandable-content-new]').filter({ visible: true })
+    let attachments = null
+    if (await toggle.count()) {
+      const control = await one(toggle, '查看文件')
+      const key = await control.getAttribute('expandable-content-new')
+      if (!/^attachments-\d+$/.test(key)) {
+        throw new LexueError('ATTACHMENT_NOT_VERIFIED', '未能定位该课件的附件区域。', { title })
+      }
+      const panel = row.locator('.attachments.' + key)
+      if (!await panel.isVisible()) {
+        await control.click()
+        // The first click can mount the attachment list without expanding it.
+        await panel.waitFor({ state: 'attached', timeout: 12000 })
+        await panel.waitFor({ timeout: 1000 }).catch(error => {
+          if (error.name !== 'TimeoutError') throw error
+        })
+        const collapsed = await control.getAttribute('data-collapsed')
+        if (collapsed && !await panel.isVisible() && normalize(await control.innerText()) === collapsed) {
+          await control.click()
+        }
+      }
+      await panel.waitFor({ timeout: 12000 })
+      attachments = await panel.locator('.attachment-row .file-name').filter({ visible: true }).evaluateAll(files =>
+        files.map(file => file.getAttribute('original-title') || file.getAttribute('tipsy-literal') || file.innerText.trim())
+          .filter(Boolean))
+    }
+    await requireSite(page)
+    verifyItemPath(page.url(), courseId, section)
+    return { title, courseId, section, state: 'items', items: [item], attachments,
+      contentText: [item.text, ...(attachments || [])].join('\n') }
+  }
+  const href = await locator.getAttribute('href')
   if (href && !href.startsWith('javascript:') && href !== '#') {
     await visit(page, verifyItemPath(new URL(href, page.url()), courseId, section), page.getByText(title, { exact: true }).first())
   } else {
-    await item.click()
+    await locator.click()
     await requireSite(page)
   }
   verifyItemPath(page.url(), courseId, section)
@@ -190,18 +237,30 @@ async function fillAssignment(page, args, markWrite) {
 
 async function saveActivity(page, details, label, markWrite) {
   const save = await firstAction(page, Array.isArray(label) ? label : [label])
-  markWrite()
+  await requireSite(page)
+  markWrite('activity_save')
   await save.click()
   await save.waitFor({ state: 'hidden', timeout: 15000 })
   await page.getByText(details.title, { exact: true }).filter({ visible: true }).first().waitFor({ state: 'visible', timeout: 20000 })
   await requireSite(page)
   const view = await moduleView(page, details.section, details.courseId)
-  const platformState = view.items.find(item => item.title === details.title)?.status ?? null
+  let platformState = view.items.find(item => item.title === normalize(details.title))?.status ?? null
   if (details.files?.length) {
     const detail = await getActivity(page, details)
-    if (!details.files.every(filename => detail.contentText.includes(filename))) {
-      throw new LexueError('ATTACHMENT_NOT_VERIFIED', '平台保存后未能逐一核对附件。', { files: details.files })
+    if ('attachments' in detail) platformState = detail.items[0].status
+    const missing = []
+    for (const filename of details.files) {
+      const visible = 'attachments' in detail
+        ? detail.attachments?.includes(filename)
+        : await displayedFile(page, filename).count() > 0
+      if (!visible) missing.push(filename)
     }
+    if (missing.length) {
+      throw new LexueError('ATTACHMENT_NOT_VERIFIED', '平台保存后未能逐一核对附件。', { files: missing })
+    }
+  }
+  if (details.section === 'courseware' && label === '保存' && platformState && platformState !== '未发布') {
+    throw new LexueError('ACTIVITY_STATUS_NOT_VERIFIED', '保存后的课件状态与预期的未发布状态不一致。', { platformState })
   }
   return { ...details, platformState, verified: details.files?.length ? 'title_and_files_visible' : 'title_visible' }
 }
@@ -251,8 +310,13 @@ export async function listSubmissions(page, { courseId, title }) {
 
 export async function uploadCourseware(page, args, markWrite) {
   await checkedFiles(args.files)
-  await openModule(page, args.courseId, 'courseware')
-  await ensureUniqueTitle(page, args.title)
+  const before = await listActivity(page, { courseId: args.courseId, section: 'courseware' })
+  if (before.state === 'unclassified') {
+    throw new LexueError('PAGE_NOT_READY', '课件列表尚未显示可核对的条目或空状态。')
+  }
+  if (before.items.some(item => item.title === normalize(args.title))) {
+    throw new LexueError('DUPLICATE_TITLE', '当前课程已有同名课件，请先核对已有课件。')
+  }
   const add = await action(page, '新增')
   const choices = visibleActions(page, ['参考资料', '参考文件'])
   await add.hover()
@@ -293,7 +357,7 @@ export async function saveAnnouncement(page, { courseId, title, body, existingTi
 
 export async function deleteActivity(page, { courseId, section, title }, markWrite) {
   await openModule(page, courseId, section)
-  const item = await anchoredItem(page, section, courseId, title)
+  const { locator: item } = await anchoredItem(page, section, courseId, title)
   const remove = await itemAction(page, { courseId, section, title }, '删除')
   markWrite()
   await remove.click()

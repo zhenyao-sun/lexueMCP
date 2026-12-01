@@ -27,6 +27,8 @@ codex mcp add lexuemcp -- "$(command -v node)" "$PWD/src/main.js"
 
 本地文件上传工具接收用户指定的绝对路径。新建作业和课件默认以保存为目的，把 `publish` 设为 `true` 才选择发布。课程公告的保存可能直接发布。删除工具需要确定课程、模块、精确标题和用户确认。若收到 `WRITE_OUTCOME_UNKNOWN`，先查看页面结果，再决定是否重试。
 
+批量同步课件前，先按学期和课程代码核对 `courseId`，再调用 `lexue_list_courseware` 检查已有标题。`lexue_get_activity` 可按精确标题回查参考资料及其附件全名。上传结果为 `title_and_files_visible` 时，表示已重新打开条目并核对指定附件。遇到 `WRITE_OUTCOME_UNKNOWN` 时，可根据返回的 `stage` 判断先核对哪里。`attachment_upload` 对应个人资源库和附件选择阶段，`activity_save` 对应课程条目保存阶段。
+
 ## 验证
 
 ```sh
